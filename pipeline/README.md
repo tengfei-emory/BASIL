@@ -390,7 +390,9 @@ res <- run_basil_pipeline(data, types, sets = my_sets, out_dir = "results",
 default colours. For a categorical track give one colour per category, named
 by category. It also accepts `assay` and feature-set names, to change their
 default colours, e.g. `list(assay = c(olink = "steelblue", rna = "tomato"))`
-(all assays must then be given a colour).
+(all assays must then be given a colour). Assay colours are shared by all
+plots: the network plots use the same colour per assay as the heatmaps,
+including colours you set here.
 A feature set takes a single colour, keyed by the set's name:
 `list(primary_BA = "gold", secondary_BA = "purple")`.
 

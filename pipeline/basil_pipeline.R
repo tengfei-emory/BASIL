@@ -22,6 +22,20 @@
 }
 .msg <- function(verbose, ...) if (verbose) message(...)
 
+# One colour per assay, in the order the assays were given: shared by the
+# heatmaps and the network plots. `override` = named vector of user colours.
+.assay_colors <- function(assays, override = NULL) {
+  assays <- unique(assays)
+  col <- stats::setNames(grDevices::hcl.colors(max(length(assays), 3), "Dark 2")[seq_along(assays)],
+                         assays)
+  if (!is.null(override)) {
+    miss <- setdiff(assays, names(override))
+    if (length(miss)) stop("No colour given for assay = ", paste(miss, collapse = ", "))
+    col[] <- override[assays]
+  }
+  col
+}
+
 # -----------------------------------------------------------------------------
 # 1. Per-assay preparation
 # -----------------------------------------------------------------------------
@@ -572,8 +586,10 @@ plot_cross_forest <- function(edges, features = NULL, delta = NULL, per_page = 4
 #' Network of selected edges; nodes coloured by assay, edge width = |mean|,
 #' edge opacity = how far the credible interval is from zero.
 #' Only the `max_edges` strongest edges are drawn to keep the plot readable.
+#' @param assay_colors optional colours named by assay. By default the assays
+#'   get the same colours as in plot_edge_heatmap().
 plot_basil_network <- function(edges, features = NULL, max_edges = 300, label_top = 40,
-                               title = NULL, seed = 1) {
+                               title = NULL, seed = 1, assay_colors = NULL) {
   .need("igraph"); .need("ggraph"); .need("ggplot2")
   if (nrow(edges) == 0) stop("No edges to plot.")
   e <- edges[order(-abs(edges$mean)), ][seq_len(min(max_edges, nrow(edges))), ]
@@ -585,6 +601,9 @@ plot_basil_network <- function(edges, features = NULL, max_edges = 300, label_to
   nm <- igraph::V(g)$name
   igraph::V(g)$assay <- if (is.null(features)) "feature" else
     features$modality[match(nm, features$feature)]
+  # same assay colours as the heatmaps; assays without a node keep their colour
+  acol <- if (is.null(features)) c(feature = "grey30") else
+    .assay_colors(features$modality, assay_colors)
   st <- igraph::strength(g, weights = igraph::E(g)$strength)
   igraph::V(g)$node_strength <- st
   igraph::V(g)$label <- ifelse(rank(-st, ties.method = "first") <= label_top, nm, NA)
@@ -598,7 +617,7 @@ plot_basil_network <- function(edges, features = NULL, max_edges = 300, label_to
                                      name = "Sign") +
     ggraph::geom_node_point(ggplot2::aes(colour = assay, size = node_strength)) +
     ggplot2::scale_size_continuous(range = c(1.5, 5), guide = "none") +
-    ggplot2::scale_colour_brewer(palette = "Dark2", name = "Assay") +
+    ggplot2::scale_colour_manual(values = acol, name = "Assay") +
     ggraph::geom_node_text(ggplot2::aes(label = label), repel = TRUE, size = 3,
                            na.rm = TRUE, max.overlaps = 30) +
     ggplot2::theme_void() + ggplot2::ggtitle(title)
@@ -766,7 +785,7 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
   if (!is.null(features)) {
     ann$assay <- features$modality[match(rownames(A), features$feature)]
     lev <- unique(features$modality)
-    ann_col$assay <- stats::setNames(grDevices::hcl.colors(max(length(lev), 3), "Dark 2")[seq_along(lev)], lev)
+    ann_col$assay <- .assay_colors(lev)
   }
   if (!is.null(annotation_colors)) {
     bad <- setdiff(names(annotation_colors), names(ann))
@@ -975,7 +994,7 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
       top <- sel[order(-abs(sel$mean)), ][seq_len(min(300, nrow(sel))), ]
       w <- min(20, max(8, 6 + 0.05 * length(unique(c(top$feature1, top$feature2)))))
       ggplot2::ggsave(file.path(out_dir, "network.pdf"),
-                      plot_basil_network(sel, prep$features, title = paste0(
+                      plot_basil_network(sel, prep$features, assay_colors = annotation_colors$assay, title = paste0(
                         lab, if (nrow(sel) > 300) ", 300 strongest edges" else "")),
                       width = w, height = 0.8 * w, limitsize = FALSE)
       write_heatmap <- function(file, connected, title, keep = NULL, fade = 0) {
@@ -1022,7 +1041,8 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
         w <- min(20, max(8, 6 + 0.07 * length(tc$features)))
         ggplot2::ggsave(file.path(out_dir, "network_top_cross.pdf"),
                         plot_basil_network(tc$edges, prep$features, max_edges = nrow(tc$edges),
-                                           label_top = length(tc$features), title = sprintf(
+                                           label_top = length(tc$features),
+                                           assay_colors = annotation_colors$assay, title = sprintf(
                           "%d strongest cross-assay edges: %d features", nrow(tc$edges),
                           length(tc$features))),
                         width = w, height = 0.8 * w, limitsize = FALSE)
