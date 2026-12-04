@@ -529,6 +529,29 @@ plot_basil_network <- function(edges, features = NULL, max_edges = 300, label_to
     ggplot2::theme_void() + ggplot2::ggtitle(title)
 }
 
+#' Features involved in the strongest cross-assay edges
+#'
+#' @param selected selected edges (select_edges() / res$selected), with the
+#'   modality1 / modality2 columns.
+#' @param n number of cross-assay edges to use, strongest first.
+#' @param by rank edges by "mean" (absolute posterior mean, default) or by
+#'   "certainty" (the end of the credible interval nearest to zero, which
+#'   favours edges that are both strong and precisely estimated).
+#' @return list(features = the features at either end of those edges,
+#'   edges = the edges themselves)
+top_cross_features <- function(selected, n = 50, by = c("mean", "certainty")) {
+  by <- match.arg(by)
+  if (!all(c("modality1", "modality2") %in% names(selected)))
+    stop("`selected` has no modality columns; pass `features` to basil_edges().")
+  if (length(n) != 1 || is.na(n) || n < 1) stop("`n` must be a positive number.")
+  x <- selected[selected$modality1 != selected$modality2, , drop = FALSE]
+  score <- if (by == "mean") abs(x$mean) else
+    pmin(abs(x$lower), abs(x$upper)) * !(x$lower < 0 & x$upper > 0)
+  x <- x[order(-score), , drop = FALSE]
+  x <- x[seq_len(min(n, nrow(x))), , drop = FALSE]
+  list(features = unique(c(x$feature1, x$feature2)), edges = x)
+}
+
 #' Heatmap of posterior-mean edges, with non-selected edges set to zero
 #'
 #' @param features `features` data.frame; adds an assay annotation track.
@@ -545,6 +568,8 @@ plot_basil_network <- function(edges, features = NULL, max_edges = 300, label_to
 #'   together.
 #' @param connected_only if TRUE, features without any selected edge are left
 #'   out, so the heatmap shows only features that are part of the network.
+#' @param keep_features optional character vector: show only these features
+#'   (e.g. from top_cross_features()). Selected edges among them are shown.
 #' @return the pheatmap object, with an extra element `size`: a suggested page
 #'   width and height in inches, which grow with the number of features, the
 #'   length of their names and the number of annotation tracks. Draw with
@@ -563,7 +588,8 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
                               show_sets = NULL, max_sets = 8, annotation = NULL,
                               annotation_colors = NULL, show_names = NULL,
                               fontsize_names = NULL, split_by_assay = TRUE,
-                              connected_only = FALSE, title = NULL) {
+                              connected_only = FALSE, keep_features = NULL,
+                              title = NULL) {
   .need("pheatmap")
   A <- ed$mean; A[] <- 0
   idx <- cbind(match(selected$feature1, rownames(A)), match(selected$feature2, rownames(A)))
@@ -629,9 +655,16 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
       ann_col[[a]] <- cols
     }
   }
-  if (connected_only) {
-    keep <- rowSums(A != 0) > 0
-    if (sum(keep) < 2) stop("Fewer than 2 features have a selected edge.")
+  if (connected_only || !is.null(keep_features)) {
+    keep <- rep(TRUE, nrow(A))
+    if (!is.null(keep_features)) {
+      bad <- setdiff(keep_features, rownames(A))
+      if (length(bad)) stop("Unknown feature(s) in `keep_features`: ",
+                            paste(utils::head(bad), collapse = ", "))
+      keep <- rownames(A) %in% keep_features
+    }
+    if (connected_only) keep <- keep & rowSums(A[, keep, drop = FALSE] != 0) > 0
+    if (sum(keep) < 2) stop("Fewer than 2 features left to plot.")
     A <- A[keep, keep, drop = FALSE]
     ann <- ann[keep, , drop = FALSE]
     empty <- names(ann)[vapply(ann, function(v) all(is.na(v)), logical(1))]
@@ -692,7 +725,8 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
   name_in <- max(if (show_names) max(nchar(rownames(A))) * fontsize_names * 0.55 / 72 + 0.15 else 0,
                  if (n_track) max(nchar(track_names)) * 0.085 + 0.1 else 0)
   leg_in <- 0.9 + if (n_track) max(nchar(leg_lab)) * 0.085 + 0.8 else 0
-  h$size <- c(width = n_track * 0.17 + side + name_in + leg_in + 0.3,
+  h$size <- c(width = max(n_track * 0.17 + side + name_in + leg_in + 0.3,
+                          if (is.null(title)) 0 else 0.11 * nchar(title) + 0.5),
               height = max(n_track * 0.17 + side + name_in + 0.3 + 0.4 * !is.null(title),
                            1 + 0.2 * leg_lines))
   h
@@ -717,6 +751,10 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
 #'   and clustering within each assay (default TRUE). See plot_edge_heatmap().
 #' @param heatmap_names print feature names on the heatmap? NULL = yes for up to
 #'   200 features (the page grows with the number of features).
+#' @param heatmap_top_cross with several assays, a concise heatmap
+#'   (edge_heatmap_top_cross.pdf) is written with only the features involved
+#'   in this many of the strongest selected cross-assay edges (default 50).
+#'   NULL or 0 = do not write it. See top_cross_features().
 #' @param out_dir if given, tables / plots / an .rds of the result are written
 #'   there. Page sizes adapt to the number of features. Two heatmaps are
 #'   written: edge_heatmap.pdf (all features) and edge_heatmap_connected.pdf
@@ -731,7 +769,7 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
                                rule = c("ci", "bfdr"), alpha = 0.05, min_abs = 0.1,
                                heatmap_sets = NULL, annotation = NULL,
                                annotation_colors = NULL, heatmap_names = NULL,
-                               heatmap_split = TRUE,
+                               heatmap_split = TRUE, heatmap_top_cross = 50,
                                out_dir = NULL, seed = 1, verbose = TRUE) {
   edge_type <- match.arg(edge_type); rule <- match.arg(rule)
   prep <- basil_prepare(data, types, prep_args, covariates, inverse_normal, verbose)
@@ -772,13 +810,14 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
                       plot_basil_network(sel, prep$features, title = paste0(
                         lab, if (nrow(sel) > 300) ", 300 strongest edges" else "")),
                       width = w, height = 0.8 * w, limitsize = FALSE)
-      write_heatmap <- function(file, connected, title) {
+      write_heatmap <- function(file, connected, title, keep = NULL) {
         grDevices::pdf(NULL)               # build first: the page size depends on the plot
         h <- tryCatch(
           plot_edge_heatmap(ed, sel, prep$features, C = C, show_sets = heatmap_sets,
                             annotation = annotation, annotation_colors = annotation_colors,
                             show_names = heatmap_names, split_by_assay = heatmap_split,
-                            connected_only = connected, title = title),
+                            connected_only = connected, keep_features = keep,
+                            title = title),
           finally = grDevices::dev.off())
         grDevices::pdf(file.path(out_dir, file), width = h$size[["width"]],
                        height = h$size[["height"]])
@@ -795,6 +834,16 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
       } else {
         unlink(file.path(out_dir, "edge_heatmap_connected.pdf"))
         .msg(verbose, "Every feature has a selected edge: edge_heatmap_connected.pdf not written.")
+      }
+      # concise heatmap: features behind the strongest cross-assay edges
+      unlink(file.path(out_dir, c("edge_heatmap_top_cross.pdf", "edges_top_cross.csv")))
+      if (!is.null(heatmap_top_cross) && heatmap_top_cross > 0 &&
+          any(sel$modality1 != sel$modality2)) {
+        tc <- top_cross_features(sel, heatmap_top_cross)
+        write_heatmap("edge_heatmap_top_cross.pdf", FALSE,
+                      sprintf("%d strongest cross-assay edges: %d features",
+                              nrow(tc$edges), length(tc$features)), tc$features)
+        utils::write.csv(tc$edges, file.path(out_dir, "edges_top_cross.csv"), row.names = FALSE)
       }
     }
     .msg(verbose, "Results written to ", normalizePath(out_dir))

@@ -300,7 +300,7 @@ Selection (`rule`): `"ci"` keeps edges whose interval excludes zero and
 
 ## Plots
 
-With `out_dir` set, four plots are written:
+With `out_dir` set, five plots are written:
 
 - `edge_forest.pdf`: the strongest selected edges with their credible intervals.
 - `network.pdf`: the 300 strongest selected edges; nodes coloured by assay.
@@ -321,6 +321,15 @@ With `out_dir` set, four plots are written:
   have at least one selected edge. Features without any selected edge, and
   set tracks left without a member, are removed. Not written when every
   feature has a selected edge.
+- `edge_heatmap_top_cross.pdf`: a concise heatmap for runs with several
+  assays, where each assay may have hundreds of features. The selected
+  cross-assay edges are ranked by absolute posterior mean, the strongest
+  `heatmap_top_cross` (default 50) are taken, and only the features at
+  either end of those edges are drawn. Among these features all selected
+  edges are shown, within assays as well as between them, so the
+  cross-assay blocks can be read in context. The edges used are listed in
+  `edges_top_cross.csv`. Set the number with `heatmap_top_cross = 20`;
+  `NULL` skips the plot.
 
 Page sizes adapt to the content. Each heatmap page grows with the number of
 features, the length of the feature names and the number of annotation
@@ -370,7 +379,19 @@ dev.off()
 ```
 
 `h$size` is the suggested page size for that heatmap. Add
-`connected_only = TRUE` to leave out features without a selected edge.
+`connected_only = TRUE` to leave out features without a selected edge, or
+`keep_features = ` a vector of feature names to draw a subset of your choice.
+`top_cross_features()` gives the features behind the strongest cross-assay
+edges, ranked by posterior mean or by certainty:
+
+```r
+tc <- top_cross_features(res$selected, n = 30, by = "certainty")
+h  <- plot_edge_heatmap(res$matrices, res$selected, res$prep$features,
+                        C = res$C, keep_features = tc$features)
+```
+
+`by = "certainty"` ranks edges by the end of the credible interval nearest
+to zero, which favours edges that are both strong and precisely estimated.
 
 ## Settings guide
 
