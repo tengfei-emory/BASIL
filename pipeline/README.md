@@ -300,7 +300,7 @@ Selection (`rule`): `"ci"` keeps edges whose interval excludes zero and
 
 ## Plots
 
-With `out_dir` set, five plots are written:
+With `out_dir` set, six plots are written:
 
 - `edge_forest.pdf`: the strongest selected edges with their credible intervals.
 - `network.pdf`: the 300 strongest selected edges; nodes coloured by assay.
@@ -344,6 +344,17 @@ With `out_dir` set, five plots are written:
   within-assay blocks are faded toward white, so the cross-assay edges
   stand out while the within-assay pattern stays visible. The colour scale
   in the legend applies to the cross-assay blocks.
+- `edge_forest_top_cross.pdf`: the same top cross-assay edges (chosen by
+  `heatmap_top_cross` or `heatmap_top_cross_pct`) as a forest plot laid out
+  for reading:
+  - each label reads "feature of assay A | feature of assay B", with the
+    assays always in the same order, so one side can be scanned at a time;
+  - positive and negative edges are in separate panels, strongest first
+    (with more than two assays, one panel per pair of assays and sign);
+  - the posterior mean and credible interval are printed beside each edge;
+  - dotted lines mark +/- `delta`; an interval that lies entirely outside
+    them is an edge that is confidently larger than `delta`;
+  - long lists continue on further pages, 40 edges per page.
 
 Page sizes adapt to the content. Each heatmap page grows with the number of
 features, the length of the feature names and the number of annotation
@@ -409,6 +420,8 @@ h  <- plot_edge_heatmap(res$matrices, res$selected, res$prep$features,
 `top_cross_features(res$selected, pct = 5)` takes the strongest 5% instead of
 a fixed number, and `fade_within = 0.6` in `plot_edge_heatmap()` fades the
 within-assay blocks (0 = no fading, 1 = hidden).
+`plot_cross_forest(tc$edges, res$prep$features, delta = 0.1)` draws the
+forest plot for any such list; it returns one ggplot per page.
 `by = "certainty"` ranks edges by the end of the credible interval nearest
 to zero, which favours edges that are both strong and precisely estimated.
 

@@ -494,6 +494,81 @@ plot_edge_forest <- function(edges, top = 40, title = NULL) {
     ggplot2::theme_minimal(base_size = 11)
 }
 
+#' Forest plot of cross-assay edges, laid out for reading
+#'
+#' Meant for the edges from top_cross_features(). Compared with
+#' plot_edge_forest():
+#' - every label reads "feature of assay A | feature of assay B", with the
+#'   assays always in the same order, so one side can be scanned at a time;
+#' - positive and negative edges are in separate panels, strongest first
+#'   (with more than two assays, one panel per pair of assays and sign);
+#' - the posterior mean and credible interval are printed next to each edge;
+#' - dotted lines mark +/- `delta`, the "practically non-zero" threshold;
+#' - long lists are split into pages of `per_page` edges.
+#'
+#' @param edges cross-assay edges, e.g. top_cross_features(res$selected)$edges.
+#' @param features `features` data.frame; fixes the order of the assays.
+#' @param delta threshold to mark with dotted lines; NULL = none.
+#' @param per_page edges per page.
+#' @return a list of ggplot objects, one per page, with attribute "size"
+#'   (suggested page width and height in inches for each page).
+plot_cross_forest <- function(edges, features = NULL, delta = NULL, per_page = 40,
+                              title = NULL) {
+  .need("ggplot2")
+  if (!all(c("modality1", "modality2") %in% names(edges)))
+    stop("`edges` has no modality columns; pass `features` to basil_edges().")
+  e <- edges[edges$modality1 != edges$modality2, , drop = FALSE]
+  if (nrow(e) == 0) stop("No cross-assay edges to plot.")
+  lev <- if (is.null(features)) sort(unique(c(e$modality1, e$modality2))) else unique(features$modality)
+  swap <- match(e$modality1, lev) > match(e$modality2, lev)   # same assay always on the left
+  fa <- ifelse(swap, e$feature2, e$feature1); fb <- ifelse(swap, e$feature1, e$feature2)
+  ma <- ifelse(swap, e$modality2, e$modality1); mb <- ifelse(swap, e$modality1, e$modality2)
+  strip <- function(f, m) ifelse(startsWith(f, paste0(m, ":")), substring(f, nchar(m) + 2), f)
+  if (!is.null(features)) {                    # readable names where they are unambiguous
+    nm <- stats::setNames(features$name, features$feature)
+    fa <- unname(nm[fa]); fb <- unname(nm[fb])
+  } else { fa <- strip(fa, ma); fb <- strip(fb, mb) }
+  e$edge <- make.unique(paste(fa, "|", fb))
+  e$pair <- paste(ma, "|", mb)
+  e$sign <- factor(ifelse(e$mean > 0, "positive", "negative"), levels = c("positive", "negative"))
+  e$text <- sprintf("%.2f [%.2f, %.2f]", e$mean, e$lower, e$upper)
+  e <- e[order(match(e$pair, unique(paste(ma, "|", mb)[order(match(ma, lev), match(mb, lev))])),
+               e$sign, -abs(e$mean)), ]
+  e$panel <- if (length(unique(e$pair)) > 1) paste0(e$pair, "\n", e$sign) else as.character(e$sign)
+  e$panel <- factor(e$panel, levels = unique(e$panel))
+  lo <- min(e$lower, 0); hi <- max(e$upper, 0); span <- hi - lo
+  pages <- split(seq_len(nrow(e)), ceiling(seq_len(nrow(e)) / per_page))
+  size <- matrix(NA_real_, length(pages), 2, dimnames = list(NULL, c("width", "height")))
+  plots <- lapply(seq_along(pages), function(i) {
+    d <- e[pages[[i]], ]
+    d$edge <- factor(d$edge, levels = rev(d$edge))
+    d$panel <- droplevels(d$panel)
+    size[i, ] <<- c(min(18, max(7.5, 5 + 0.085 * max(nchar(as.character(d$edge))))),
+                    1.6 + 0.21 * nrow(d) + 0.45 * nlevels(d$panel))
+    g <- ggplot2::ggplot(d, ggplot2::aes(x = mean, y = edge, colour = sign)) +
+      ggplot2::geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50")
+    if (!is.null(delta))
+      g <- g + ggplot2::geom_vline(xintercept = c(-delta, delta), linetype = "dotted", colour = "grey60")
+    g + ggplot2::geom_linerange(ggplot2::aes(xmin = lower, xmax = upper), linewidth = 0.6) +
+      ggplot2::geom_point(size = 2) +
+      ggplot2::geom_text(ggplot2::aes(x = hi + 0.04 * span, label = text), hjust = 0,
+                         size = 2.8, colour = "grey25") +
+      ggplot2::facet_grid(panel ~ ., scales = "free_y", space = "free_y") +
+      ggplot2::scale_x_continuous(limits = c(lo, hi + 0.45 * span),
+                                  breaks = function(l) { b <- pretty(c(lo, hi)); b[b >= lo & b <= hi] }) +
+      ggplot2::scale_colour_manual(values = c(positive = "#D73027", negative = "#4575B4"), guide = "none") +
+      ggplot2::labs(x = "Edge strength: posterior mean [credible interval]", y = NULL,
+                    title = title,
+                    subtitle = if (length(pages) > 1) sprintf("Page %d of %d", i, length(pages))) +
+      ggplot2::theme_bw(base_size = 10) +
+      ggplot2::theme(panel.grid.major.y = ggplot2::element_line(colour = "grey93"),
+                     panel.grid.minor = ggplot2::element_blank(),
+                     strip.text.y = ggplot2::element_text(angle = 0))
+  })
+  attr(plots, "size") <- size
+  plots
+}
+
 #' Network of selected edges; nodes coloured by assay, edge width = |mean|,
 #' edge opacity = how far the credible interval is from zero.
 #' Only the `max_edges` strongest edges are drawn to keep the plot readable.
@@ -930,7 +1005,8 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
         .msg(verbose, "Every feature has a selected edge: edge_heatmap_connected.pdf not written.")
       }
       # concise heatmap: features behind the strongest cross-assay edges
-      unlink(file.path(out_dir, c("edge_heatmap_top_cross.pdf", "edges_top_cross.csv")))
+      unlink(file.path(out_dir, c("edge_heatmap_top_cross.pdf", "edges_top_cross.csv",
+                                  "edge_forest_top_cross.pdf")))
       n_cross <- sum(sel$modality1 != sel$modality2)
       use_pct <- !is.null(heatmap_top_cross_pct)
       if (n_cross > 0 && (use_pct || (!is.null(heatmap_top_cross) && heatmap_top_cross > 0))) {
@@ -942,6 +1018,14 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
                               if (use_pct) sprintf(" (top %g%% of %d)", heatmap_top_cross_pct, n_cross) else "",
                               length(tc$features)), tc$features, fade = 0.6)
         utils::write.csv(tc$edges, file.path(out_dir, "edges_top_cross.csv"), row.names = FALSE)
+        # the same edges as a forest plot, laid out for reading
+        fp <- plot_cross_forest(tc$edges, prep$features, delta = delta, title = sprintf(
+          "%d strongest cross-assay edges (%g%% credible intervals)", nrow(tc$edges), 100 * level))
+        sz <- attr(fp, "size")
+        grDevices::pdf(file.path(out_dir, "edge_forest_top_cross.pdf"),
+                       width = max(sz[, "width"]), height = max(sz[, "height"]))
+        for (g in fp) print(g)
+        grDevices::dev.off()
       }
     }
     .msg(verbose, "Results written to ", normalizePath(out_dir))
