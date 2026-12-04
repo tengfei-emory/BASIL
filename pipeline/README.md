@@ -329,7 +329,13 @@ With `out_dir` set, five plots are written:
   edges are shown, within assays as well as between them, so the
   cross-assay blocks can be read in context. The edges used are listed in
   `edges_top_cross.csv`. Set the number with `heatmap_top_cross = 20`;
-  `NULL` skips the plot.
+  `NULL` skips the plot. To take a share of the edges instead of a fixed
+  number, use `heatmap_top_cross_pct = 5`: the strongest 5% of the selected
+  cross-assay edges. When it is given it replaces the fixed number.
+  In this heatmap the cross-assay blocks are drawn at full colour and the
+  within-assay blocks are faded toward white, so the cross-assay edges
+  stand out while the within-assay pattern stays visible. The colour scale
+  in the legend applies to the cross-assay blocks.
 
 Page sizes adapt to the content. Each heatmap page grows with the number of
 features, the length of the feature names and the number of annotation
@@ -390,6 +396,9 @@ h  <- plot_edge_heatmap(res$matrices, res$selected, res$prep$features,
                         C = res$C, keep_features = tc$features)
 ```
 
+`top_cross_features(res$selected, pct = 5)` takes the strongest 5% instead of
+a fixed number, and `fade_within = 0.6` in `plot_edge_heatmap()` fades the
+within-assay blocks (0 = no fading, 1 = hidden).
 `by = "certainty"` ranks edges by the end of the credible interval nearest
 to zero, which favours edges that are both strong and precisely estimated.
 

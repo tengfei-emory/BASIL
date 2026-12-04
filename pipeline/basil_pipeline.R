@@ -534,17 +534,25 @@ plot_basil_network <- function(edges, features = NULL, max_edges = 300, label_to
 #' @param selected selected edges (select_edges() / res$selected), with the
 #'   modality1 / modality2 columns.
 #' @param n number of cross-assay edges to use, strongest first.
+#' @param pct alternatively, the percentage (0-100) of the selected cross-assay
+#'   edges to use, e.g. pct = 5 for the strongest 5%. If given, `n` is ignored.
 #' @param by rank edges by "mean" (absolute posterior mean, default) or by
 #'   "certainty" (the end of the credible interval nearest to zero, which
 #'   favours edges that are both strong and precisely estimated).
 #' @return list(features = the features at either end of those edges,
 #'   edges = the edges themselves)
-top_cross_features <- function(selected, n = 50, by = c("mean", "certainty")) {
+top_cross_features <- function(selected, n = 50, by = c("mean", "certainty"),
+                               pct = NULL) {
   by <- match.arg(by)
   if (!all(c("modality1", "modality2") %in% names(selected)))
     stop("`selected` has no modality columns; pass `features` to basil_edges().")
-  if (length(n) != 1 || is.na(n) || n < 1) stop("`n` must be a positive number.")
   x <- selected[selected$modality1 != selected$modality2, , drop = FALSE]
+  if (!is.null(pct)) {
+    if (length(pct) != 1 || is.na(pct) || pct <= 0 || pct > 100)
+      stop("`pct` must be a percentage above 0 and at most 100.")
+    n <- max(1, ceiling(nrow(x) * pct / 100))
+  }
+  if (length(n) != 1 || is.na(n) || n < 1) stop("`n` must be a positive number.")
   score <- if (by == "mean") abs(x$mean) else
     pmin(abs(x$lower), abs(x$upper)) * !(x$lower < 0 & x$upper > 0)
   x <- x[order(-score), , drop = FALSE]
@@ -570,6 +578,10 @@ top_cross_features <- function(selected, n = 50, by = c("mean", "certainty")) {
 #'   out, so the heatmap shows only features that are part of the network.
 #' @param keep_features optional character vector: show only these features
 #'   (e.g. from top_cross_features()). Selected edges among them are shown.
+#' @param fade_within between 0 and 1: how much to fade the within-assay
+#'   blocks toward white, so that the cross-assay edges stand out. 0 (default)
+#'   = no fading; 0.6 keeps a light shade; 1 hides within-assay edges. The
+#'   colour scale in the legend then applies to the cross-assay blocks only.
 #' @return the pheatmap object, with an extra element `size`: a suggested page
 #'   width and height in inches, which grow with the number of features, the
 #'   length of their names and the number of annotation tracks. Draw with
@@ -589,7 +601,7 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
                               annotation_colors = NULL, show_names = NULL,
                               fontsize_names = NULL, split_by_assay = TRUE,
                               connected_only = FALSE, keep_features = NULL,
-                              title = NULL) {
+                              fade_within = 0, title = NULL) {
   .need("pheatmap")
   A <- ed$mean; A[] <- 0
   idx <- cbind(match(selected$feature1, rownames(A)), match(selected$feature2, rownames(A)))
@@ -718,6 +730,25 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
     h$gtable$widths[lc] <- h$gtable$widths[lc] + pad
     h$gtable$widths[mc] <- h$gtable$widths[mc] - pad
   }
+  if (fade_within > 0 && !is.null(mod) && length(unique(mod)) > 1) {
+    if (fade_within > 1) stop("`fade_within` must be between 0 and 1.")
+    k <- which(h$gtable$layout$name == "matrix")
+    ch <- h$gtable$grobs[[k]]$children
+    j <- which(vapply(ch, function(g) inherits(g, "rect") && length(g$gp$fill) == length(A),
+                      logical(1)))[1]
+    if (is.na(j)) {
+      warning("Could not fade the within-assay blocks (unexpected pheatmap layout).")
+    } else {
+      # cells are stored column by column, in the order they are displayed
+      o <- if (split) seq_len(nrow(A)) else h$tree_row$order
+      md <- features$modality[match(rownames(A)[o], features$feature)]
+      within <- as.vector(outer(md, md, "=="))
+      rgb0 <- grDevices::col2rgb(ch[[j]]$gp$fill[within])
+      ch[[j]]$gp$fill[within] <- grDevices::rgb(t(rgb0 + (255 - rgb0) * fade_within),
+                                                maxColorValue = 255)
+      h$gtable$grobs[[k]]$children <- ch
+    }
+  }
   # suggested page size (inches): one cell per feature, plus room for the
   # names, the annotation tracks and the legends
   np <- nrow(A)
@@ -754,7 +785,11 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
 #' @param heatmap_top_cross with several assays, a concise heatmap
 #'   (edge_heatmap_top_cross.pdf) is written with only the features involved
 #'   in this many of the strongest selected cross-assay edges (default 50).
-#'   NULL or 0 = do not write it. See top_cross_features().
+#'   NULL or 0 = do not write it. See top_cross_features(). In this heatmap
+#'   the within-assay blocks are faded so the cross-assay edges stand out.
+#' @param heatmap_top_cross_pct alternative to `heatmap_top_cross`: use this
+#'   percentage (0-100) of the selected cross-assay edges, strongest first.
+#'   If given, it replaces the fixed number.
 #' @param out_dir if given, tables / plots / an .rds of the result are written
 #'   there. Page sizes adapt to the number of features. Two heatmaps are
 #'   written: edge_heatmap.pdf (all features) and edge_heatmap_connected.pdf
@@ -770,6 +805,7 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
                                heatmap_sets = NULL, annotation = NULL,
                                annotation_colors = NULL, heatmap_names = NULL,
                                heatmap_split = TRUE, heatmap_top_cross = 50,
+                               heatmap_top_cross_pct = NULL,
                                out_dir = NULL, seed = 1, verbose = TRUE) {
   edge_type <- match.arg(edge_type); rule <- match.arg(rule)
   prep <- basil_prepare(data, types, prep_args, covariates, inverse_normal, verbose)
@@ -810,14 +846,14 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
                       plot_basil_network(sel, prep$features, title = paste0(
                         lab, if (nrow(sel) > 300) ", 300 strongest edges" else "")),
                       width = w, height = 0.8 * w, limitsize = FALSE)
-      write_heatmap <- function(file, connected, title, keep = NULL) {
+      write_heatmap <- function(file, connected, title, keep = NULL, fade = 0) {
         grDevices::pdf(NULL)               # build first: the page size depends on the plot
         h <- tryCatch(
           plot_edge_heatmap(ed, sel, prep$features, C = C, show_sets = heatmap_sets,
                             annotation = annotation, annotation_colors = annotation_colors,
                             show_names = heatmap_names, split_by_assay = heatmap_split,
                             connected_only = connected, keep_features = keep,
-                            title = title),
+                            fade_within = fade, title = title),
           finally = grDevices::dev.off())
         grDevices::pdf(file.path(out_dir, file), width = h$size[["width"]],
                        height = h$size[["height"]])
@@ -837,12 +873,16 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
       }
       # concise heatmap: features behind the strongest cross-assay edges
       unlink(file.path(out_dir, c("edge_heatmap_top_cross.pdf", "edges_top_cross.csv")))
-      if (!is.null(heatmap_top_cross) && heatmap_top_cross > 0 &&
-          any(sel$modality1 != sel$modality2)) {
-        tc <- top_cross_features(sel, heatmap_top_cross)
+      n_cross <- sum(sel$modality1 != sel$modality2)
+      use_pct <- !is.null(heatmap_top_cross_pct)
+      if (n_cross > 0 && (use_pct || (!is.null(heatmap_top_cross) && heatmap_top_cross > 0))) {
+        tc <- if (use_pct) top_cross_features(sel, pct = heatmap_top_cross_pct)
+              else top_cross_features(sel, heatmap_top_cross)
         write_heatmap("edge_heatmap_top_cross.pdf", FALSE,
-                      sprintf("%d strongest cross-assay edges: %d features",
-                              nrow(tc$edges), length(tc$features)), tc$features)
+                      sprintf("%d strongest cross-assay edges%s: %d features (within-assay edges faded)",
+                              nrow(tc$edges),
+                              if (use_pct) sprintf(" (top %g%% of %d)", heatmap_top_cross_pct, n_cross) else "",
+                              length(tc$features)), tc$features, fade = 0.6)
         utils::write.csv(tc$edges, file.path(out_dir, "edges_top_cross.csv"), row.names = FALSE)
       }
     }
