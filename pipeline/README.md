@@ -357,9 +357,15 @@ With `out_dir` set, seven plots are written:
   - long lists continue on further pages, 40 edges per page.
 - `network_top_cross.pdf`: the same top cross-assay edges as a network.
   Only cross-assay edges are drawn, so every link joins two assays, and
-  every node is labelled. Node colour is the assay, node size the summed
-  strength of its edges, edge colour the sign, edge width the strength and
-  edge opacity how far the credible interval is from zero.
+  every node is labelled. Node size is the summed strength of its edges,
+  edge colour the sign, edge width the strength and edge opacity how far
+  the credible interval is from zero.
+  When `sets` are given, nodes are coloured by feature set, with the same
+  set colours as the heatmaps, and the assay is shown by the node shape;
+  nodes in no set are grey. A node can carry only one colour, so this uses
+  the first set track of the heatmap (the largest group of sets that share
+  no feature); sets overlapping those are not shown here. Without `sets`,
+  nodes are coloured by assay as in `network.pdf`.
 
 Page sizes adapt to the content. Each heatmap page grows with the number of
 features, the length of the feature names and the number of annotation
@@ -427,6 +433,8 @@ h  <- plot_edge_heatmap(res$matrices, res$selected, res$prep$features,
 `top_cross_features(res$selected, pct = 5)` takes the strongest 5% instead of
 a fixed number, and `fade_within = 0.6` in `plot_edge_heatmap()` fades the
 within-assay blocks (0 = no fading, 1 = hidden).
+`plot_basil_network(tc$edges, res$prep$features, color_by = "set", C = res$C)`
+draws a network coloured by feature set.
 `plot_cross_forest(tc$edges, res$prep$features, delta = 0.1)` draws the
 forest plot for any such list; it returns one ggplot per page.
 `by = "certainty"` ranks edges by the end of the credible interval nearest

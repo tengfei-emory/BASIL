@@ -22,6 +22,50 @@
 }
 .msg <- function(verbose, ...) if (verbose) message(...)
 
+# Feature-set annotation, shared by the heatmaps and the network plot.
+# Returns the sets shown, and "tracks": factors over `rows`, one per track,
+# with their colours. Sets that share no feature go on the same track.
+.set_tracks <- function(C, rows, show_sets = NULL, max_sets = 8, merge_sets = TRUE,
+                        user_colors = NULL) {
+  extra <- attr(C, "display_sets")         # sets left out of the model as duplicates
+  C <- C[rows, !grepl("^assay:", colnames(C)), drop = FALSE]
+  if (!is.null(extra)) C <- cbind(C, extra[rows, , drop = FALSE])
+  if (is.null(show_sets)) {
+    cs <- colSums(C); o <- order(-cs)
+    show_sets <- utils::head(colnames(C)[o][cs[o] > 0], max_sets)
+    show_sets <- colnames(C)[colnames(C) %in% show_sets]     # in the order of `sets`
+  }
+  bad <- setdiff(show_sets, colnames(C))
+  if (length(bad)) stop("Unknown or unused feature set(s): ", paste(bad, collapse = ", "))
+  pal <- stats::setNames(grDevices::hcl.colors(max(length(show_sets), 3), "Dark 3")[seq_along(show_sets)],
+                         show_sets)
+  for (s in intersect(names(user_colors), show_sets)) pal[s] <- user_colors[[s]][1]
+  groups <- list()
+  for (s in show_sets) {
+    g <- 0
+    if (merge_sets) for (j in seq_along(groups))
+      if (!any(C[, s] > 0 & rowSums(C[, groups[[j]], drop = FALSE]) > 0)) { g <- j; break }
+    if (g) groups[[g]] <- c(groups[[g]], s) else groups[[length(groups) + 1]] <- s
+  }
+  multi <- which(lengths(groups) > 1)
+  tracks <- list(); colors <- list()
+  for (g in seq_along(groups)) {
+    ss <- groups[[g]]
+    if (length(ss) == 1) {
+      nm <- ss
+      tracks[[nm]] <- factor(ifelse(C[, ss] > 0, "member", NA), levels = "member")
+      colors[[nm]] <- c(member = unname(pal[ss]))
+    } else {
+      nm <- if (length(multi) == 1) "set" else paste("set", match(g, multi))
+      v <- rep(NA_character_, nrow(C))
+      for (s in ss) v[C[, s] > 0] <- s
+      tracks[[nm]] <- factor(v, levels = ss)
+      colors[[nm]] <- pal[ss]
+    }
+  }
+  list(show_sets = show_sets, tracks = tracks, colors = colors, groups = groups, pal = pal)
+}
+
 # One colour per assay, in the order the assays were given: shared by the
 # heatmaps and the network plots. `override` = named vector of user colours.
 .assay_colors <- function(assays, override = NULL) {
@@ -588,8 +632,20 @@ plot_cross_forest <- function(edges, features = NULL, delta = NULL, per_page = 4
 #' Only the `max_edges` strongest edges are drawn to keep the plot readable.
 #' @param assay_colors optional colours named by assay. By default the assays
 #'   get the same colours as in plot_edge_heatmap().
+#' @param color_by "assay" (default) or "set". With "set" (needs `C`), nodes
+#'   are coloured by feature set, with the heatmap's set colours, and the
+#'   assay is shown by the node shape. Nodes in no set are grey. A node can
+#'   only have one colour, so this uses the first set track of the heatmap:
+#'   the largest group of sets that share no feature. Sets overlapping those
+#'   are not shown; list the ones you want first in `show_sets`.
+#' @param C membership matrix from basil_membership() (res$C).
+#' @param show_sets,max_sets sets to consider, as in plot_edge_heatmap().
+#' @param set_colors optional named list / vector of colours keyed by set name.
 plot_basil_network <- function(edges, features = NULL, max_edges = 300, label_top = 40,
-                               title = NULL, seed = 1, assay_colors = NULL) {
+                               title = NULL, seed = 1, assay_colors = NULL,
+                               color_by = c("assay", "set"), C = NULL,
+                               show_sets = NULL, max_sets = 8, set_colors = NULL) {
+  color_by <- match.arg(color_by)
   .need("igraph"); .need("ggraph"); .need("ggplot2")
   if (nrow(edges) == 0) stop("No edges to plot.")
   e <- edges[order(-abs(edges$mean)), ][seq_len(min(max_edges, nrow(edges))), ]
@@ -604,6 +660,20 @@ plot_basil_network <- function(edges, features = NULL, max_edges = 300, label_to
   # same assay colours as the heatmaps; assays without a node keep their colour
   acol <- if (is.null(features)) c(feature = "grey30") else
     .assay_colors(features$modality, assay_colors)
+  by_set <- FALSE
+  if (color_by == "set" && !is.null(C) && !is.null(features)) {
+    tr <- .set_tracks(C, features$feature, show_sets, max_sets, TRUE, as.list(set_colors))
+    if (length(tr$groups)) {
+      ss <- tr$groups[[1]]                       # first track: sets sharing no feature
+      memb <- attr(C, "display_sets")
+      memb <- (if (is.null(memb)) C else cbind(C, memb[rownames(C), , drop = FALSE]))[nm, ss, drop = FALSE]
+      v <- rep("no set", length(nm))
+      for (s in ss) v[memb[, s] > 0] <- s
+      igraph::V(g)$set <- factor(v, levels = c(ss, "no set"))
+      scol <- c(tr$pal[ss], "no set" = "grey65")
+      by_set <- TRUE
+    }
+  }
   st <- igraph::strength(g, weights = igraph::E(g)$strength)
   igraph::V(g)$node_strength <- st
   igraph::V(g)$label <- ifelse(rank(-st, ties.method = "first") <= label_top, nm, NA)
@@ -615,9 +685,16 @@ plot_basil_network <- function(edges, features = NULL, max_edges = 300, label_to
     ggraph::scale_edge_alpha(range = c(0.25, 0.95), name = "CI distance\nfrom 0") +
     ggraph::scale_edge_colour_manual(values = c(positive = "#D73027", negative = "#4575B4"),
                                      name = "Sign") +
-    ggraph::geom_node_point(ggplot2::aes(colour = assay, size = node_strength)) +
+    (if (by_set) ggraph::geom_node_point(ggplot2::aes(colour = set, shape = assay, size = node_strength))
+     else ggraph::geom_node_point(ggplot2::aes(colour = assay, size = node_strength))) +
     ggplot2::scale_size_continuous(range = c(1.5, 5), guide = "none") +
-    ggplot2::scale_colour_manual(values = acol, name = "Assay") +
+    (if (by_set) list(ggplot2::scale_colour_manual(values = scol, name = "Set", drop = TRUE),
+                      ggplot2::scale_shape_manual(values = stats::setNames(
+                        rep(c(16, 17, 15, 18, 8, 4), length.out = length(acol)), names(acol)),
+                        name = "Assay"),
+                      ggplot2::guides(colour = ggplot2::guide_legend(override.aes = list(size = 3)),
+                                      shape = ggplot2::guide_legend(override.aes = list(size = 3))))
+     else ggplot2::scale_colour_manual(values = acol, name = "Assay")) +
     ggraph::geom_node_text(ggplot2::aes(label = label), repel = TRUE, size = 3,
                            na.rm = TRUE, max.overlaps = 30) +
     ggplot2::theme_void() + ggplot2::ggtitle(title)
@@ -717,46 +794,13 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
   ann_col <- list()
   set_tracks <- character(0)
   if (!is.null(C)) {
-    extra <- attr(C, "display_sets")       # sets left out of the model as duplicates
-    C <- C[rownames(A), !grepl("^assay:", colnames(C)), drop = FALSE]
-    if (!is.null(extra)) C <- cbind(C, extra[rownames(A), , drop = FALSE])
-    if (is.null(show_sets)) {
-      cs <- colSums(C); o <- order(-cs)
-      show_sets <- utils::head(colnames(C)[o][cs[o] > 0], max_sets)
-      show_sets <- colnames(C)[colnames(C) %in% show_sets]   # in the order of `sets`
+    st <- .set_tracks(C, rownames(A), show_sets, max_sets, merge_sets, annotation_colors)
+    annotation_colors[intersect(names(annotation_colors), st$show_sets)] <- NULL
+    for (nm in rev(names(st$tracks))) {          # pheatmap draws the last column first
+      ann[[nm]] <- st$tracks[[nm]]
+      ann_col[[nm]] <- st$colors[[nm]]
     }
-    bad <- setdiff(show_sets, colnames(C))
-    if (length(bad)) stop("Unknown or unused feature set(s): ", paste(bad, collapse = ", "))
-    pal <- stats::setNames(grDevices::hcl.colors(max(length(show_sets), 3), "Dark 3")[seq_along(show_sets)],
-                           show_sets)
-    for (s in intersect(names(annotation_colors), show_sets)) {   # user colours for sets
-      pal[s] <- annotation_colors[[s]][1]
-      annotation_colors[[s]] <- NULL
-    }
-    # put sets that share no feature on the same track
-    groups <- list()
-    for (s in show_sets) {
-      g <- 0
-      if (merge_sets) for (j in seq_along(groups))
-        if (!any(C[, s] > 0 & rowSums(C[, groups[[j]], drop = FALSE]) > 0)) { g <- j; break }
-      if (g) groups[[g]] <- c(groups[[g]], s) else groups[[length(groups) + 1]] <- s
-    }
-    multi <- which(lengths(groups) > 1)
-    for (g in rev(seq_along(groups))) {          # pheatmap draws the last column first
-      ss <- groups[[g]]
-      if (length(ss) == 1) {
-        nm <- ss
-        ann[[nm]] <- factor(ifelse(C[, ss] > 0, "member", NA), levels = "member")
-        ann_col[[nm]] <- c(member = unname(pal[ss]))
-      } else {
-        nm <- if (length(multi) == 1) "set" else paste("set", match(g, multi))
-        v <- rep(NA_character_, nrow(C))
-        for (s in ss) v[C[, s] > 0] <- s
-        ann[[nm]] <- factor(v, levels = ss)
-        ann_col[[nm]] <- pal[ss]
-      }
-      set_tracks <- c(nm, set_tracks)
-    }
+    set_tracks <- names(st$tracks)
   }
   if (!is.null(annotation)) {
     if (!is.list(annotation) || is.null(names(annotation)) || any(names(annotation) == ""))
@@ -1042,7 +1086,9 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
         ggplot2::ggsave(file.path(out_dir, "network_top_cross.pdf"),
                         plot_basil_network(tc$edges, prep$features, max_edges = nrow(tc$edges),
                                            label_top = length(tc$features),
-                                           assay_colors = annotation_colors$assay, title = sprintf(
+                                           assay_colors = annotation_colors$assay,
+                                           color_by = "set", C = C, show_sets = heatmap_sets,
+                                           set_colors = annotation_colors, title = sprintf(
                           "%d strongest cross-assay edges: %d features", nrow(tc$edges),
                           length(tc$features))),
                         width = w, height = 0.8 * w, limitsize = FALSE)
