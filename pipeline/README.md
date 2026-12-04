@@ -305,10 +305,18 @@ With `out_dir` set, five plots are written:
 - `edge_forest.pdf`: the strongest selected edges with their credible intervals.
 - `network.pdf`: the 300 strongest selected edges; nodes coloured by assay.
 - `edge_heatmap.pdf`: all features against all features, non-selected edges
-  blank. The margins carry one track for the assay and one track per feature
-  set, marking the set's members. Sets can overlap, so each has its own track.
-  By default the 8 largest sets are shown; choose others with
-  `heatmap_sets = c("primary_BA", "IL6_signaling")`, or `character(0)` for none.
+  blank. The margins carry one track for the assay and tracks for the feature
+  sets. Sets that share no feature are drawn on the same track, one colour
+  per set, so mutually exclusive sets (primary / secondary bile acids, say)
+  take a single line called `set`. Overlapping sets are spread over as few
+  tracks as possible (`set 1`, `set 2`, ...), and a set left alone on a track
+  keeps its own name. `heatmap_merge_sets = FALSE` gives one track per set.
+  By default the 8 largest sets are shown, in the order of `sets`; choose
+  others with `heatmap_sets = c("primary_BA", "IL6_signaling")`, or
+  `character(0)` for none.
+  With `heatmap_group_sets = TRUE` features are not clustered: they are
+  ordered by feature set, in the order of `sets` (features in no set come
+  last), within each assay. Members of a set then sit next to each other.
   Extra tracks of your own are added with `annotation` (next section).
   With several assays, features are grouped by assay with a gap between
   assays, so each off-diagonal block is one pair of assays; clustering is
@@ -367,6 +375,8 @@ default colours. For a categorical track give one colour per category, named
 by category. It also accepts `assay` and feature-set names, to change their
 default colours, e.g. `list(assay = c(olink = "steelblue", rna = "tomato"))`
 (all assays must then be given a colour).
+A feature set takes a single colour, keyed by the set's name:
+`list(primary_BA = "gold", secondary_BA = "purple")`.
 
 Annotations describe features, not samples, because both axes of the heatmap
 are features. Sample-level variables such as sex or batch cannot be shown

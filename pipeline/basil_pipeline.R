@@ -576,6 +576,16 @@ top_cross_features <- function(selected, n = 50, by = c("mean", "certainty"),
 #'   together.
 #' @param connected_only if TRUE, features without any selected edge are left
 #'   out, so the heatmap shows only features that are part of the network.
+#' @param merge_sets if TRUE (default), feature sets that do not share any
+#'   feature are drawn on one track, one colour per set, instead of one track
+#'   per set. Mutually exclusive sets then take a single line (track "set").
+#'   Overlapping sets are spread over as few tracks as possible ("set 1",
+#'   "set 2", ...); a set left alone on a track keeps its own name.
+#'   FALSE = one track per set.
+#' @param group_by_set if TRUE, features are not clustered: they are ordered
+#'   by feature set (in the order of the set tracks; features in no set come
+#'   last), within each assay when `split_by_assay` is on. Features of the
+#'   same set therefore sit next to each other.
 #' @param keep_features optional character vector: show only these features
 #'   (e.g. from top_cross_features()). Selected edges among them are shown.
 #' @param fade_within between 0 and 1: how much to fade the within-assay
@@ -595,13 +605,15 @@ top_cross_features <- function(selected, n = 50, by = c("mean", "certainty"),
 #'   name: for a categorical track a vector of colours named by category,
 #'   e.g. list(BA_class = c(primary = "gold", secondary = "purple")); for a
 #'   numeric track a vector of colours to interpolate. Also accepts "assay"
-#'   and feature-set names to override their default colours.
+#'   (colours named by assay) and feature-set names (one colour per set, e.g.
+#'   list(primary_BA = "gold")) to override their default colours.
 plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
                               show_sets = NULL, max_sets = 8, annotation = NULL,
                               annotation_colors = NULL, show_names = NULL,
                               fontsize_names = NULL, split_by_assay = TRUE,
                               connected_only = FALSE, keep_features = NULL,
-                              fade_within = 0, title = NULL) {
+                              fade_within = 0, merge_sets = TRUE,
+                              group_by_set = FALSE, title = NULL) {
   .need("pheatmap")
   A <- ed$mean; A[] <- 0
   idx <- cbind(match(selected$feature1, rownames(A)), match(selected$feature2, rownames(A)))
@@ -609,6 +621,7 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
   lim <- max(abs(A), 1e-8)
   ann <- data.frame(row.names = rownames(A))
   ann_col <- list()
+  set_tracks <- character(0)
   if (!is.null(C)) {
     extra <- attr(C, "display_sets")       # sets left out of the model as duplicates
     C <- C[rownames(A), !grepl("^assay:", colnames(C)), drop = FALSE]
@@ -616,14 +629,39 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
     if (is.null(show_sets)) {
       cs <- colSums(C); o <- order(-cs)
       show_sets <- utils::head(colnames(C)[o][cs[o] > 0], max_sets)
+      show_sets <- colnames(C)[colnames(C) %in% show_sets]   # in the order of `sets`
     }
     bad <- setdiff(show_sets, colnames(C))
     if (length(bad)) stop("Unknown or unused feature set(s): ", paste(bad, collapse = ", "))
-    pal <- grDevices::hcl.colors(max(length(show_sets), 3), "Dark 3")
-    for (i in rev(seq_along(show_sets))) {       # pheatmap draws the last column first
-      s <- show_sets[i]
-      ann[[s]] <- factor(ifelse(C[, s] > 0, "member", NA), levels = "member")
-      ann_col[[s]] <- c(member = pal[i])
+    pal <- stats::setNames(grDevices::hcl.colors(max(length(show_sets), 3), "Dark 3")[seq_along(show_sets)],
+                           show_sets)
+    for (s in intersect(names(annotation_colors), show_sets)) {   # user colours for sets
+      pal[s] <- annotation_colors[[s]][1]
+      annotation_colors[[s]] <- NULL
+    }
+    # put sets that share no feature on the same track
+    groups <- list()
+    for (s in show_sets) {
+      g <- 0
+      if (merge_sets) for (j in seq_along(groups))
+        if (!any(C[, s] > 0 & rowSums(C[, groups[[j]], drop = FALSE]) > 0)) { g <- j; break }
+      if (g) groups[[g]] <- c(groups[[g]], s) else groups[[length(groups) + 1]] <- s
+    }
+    multi <- which(lengths(groups) > 1)
+    for (g in rev(seq_along(groups))) {          # pheatmap draws the last column first
+      ss <- groups[[g]]
+      if (length(ss) == 1) {
+        nm <- ss
+        ann[[nm]] <- factor(ifelse(C[, ss] > 0, "member", NA), levels = "member")
+        ann_col[[nm]] <- c(member = unname(pal[ss]))
+      } else {
+        nm <- if (length(multi) == 1) "set" else paste("set", match(g, multi))
+        v <- rep(NA_character_, nrow(C))
+        for (s in ss) v[C[, s] > 0] <- s
+        ann[[nm]] <- factor(v, levels = ss)
+        ann_col[[nm]] <- pal[ss]
+      }
+      set_tracks <- c(nm, set_tracks)
     }
   }
   if (!is.null(annotation)) {
@@ -682,6 +720,12 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
     empty <- names(ann)[vapply(ann, function(v) all(is.na(v)), logical(1))]
     ann <- ann[, setdiff(names(ann), empty), drop = FALSE]   # tracks with no member left
     ann_col <- ann_col[setdiff(names(ann_col), empty)]
+    for (a in names(ann)) if (!is.numeric(ann[[a]])) {      # legend: categories still present
+      here <- unique(stats::na.omit(as.character(ann[[a]])))
+      if (a != "assay") ann_col[[a]] <- ann_col[[a]][names(ann_col[[a]]) %in% here]
+      if (is.factor(ann[[a]])) ann[[a]] <- droplevels(ann[[a]])
+    }
+    set_tracks <- intersect(set_tracks, names(ann))
   }
   n_track <- ncol(ann)
   leg_lab <- names(ann); leg_lines <- 0
@@ -695,21 +739,29 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
   gaps <- NULL
   mod <- if (is.null(features)) NULL else features$modality[match(rownames(A), features$feature)]
   split <- isTRUE(split_by_assay) && length(unique(mod)) > 1
-  if (split) {                             # order within each assay, assays in input order
-    ord <- unlist(lapply(unique(features$modality), function(m) {
-      i <- which(mod == m)
-      if (length(i) > 2) i[stats::hclust(stats::dist(A[i, , drop = FALSE]))$order] else i
+  grp <- isTRUE(group_by_set) && length(set_tracks) > 0
+  if (grp) {                               # rank of each feature when sorted by set
+    o <- do.call(order, c(unname(lapply(set_tracks, function(t) as.integer(ann[[t]]))),
+                          list(na.last = TRUE)))
+    skey <- integer(nrow(A)); skey[o] <- seq_along(o)
+  }
+  if (split || grp) {                      # order within each assay, assays in input order
+    blocks <- if (split) lapply(unique(features$modality), function(m) which(mod == m))
+              else list(seq_len(nrow(A)))
+    ord <- unlist(lapply(blocks, function(i) {
+      if (grp) i[order(skey[i])]
+      else if (length(i) > 2) i[stats::hclust(stats::dist(A[i, , drop = FALSE]))$order] else i
     }))
     A <- A[ord, ord, drop = FALSE]
     if (is.data.frame(ann)) ann <- ann[ord, , drop = FALSE]
-    gaps <- utils::head(cumsum(rle(mod[ord])$lengths), -1)
+    if (split) gaps <- utils::head(cumsum(rle(mod[ord])$lengths), -1)
   }
   if (is.null(fontsize_names)) fontsize_names <- max(5, min(10, 600 / nrow(A)))
   h <- pheatmap::pheatmap(A, breaks = seq(-lim, lim, length.out = 52),
                      color = grDevices::colorRampPalette(c("#4575B4", "white", "#D73027"))(51),
                      annotation_row = ann, annotation_col = ann, border_color = NA,
                      annotation_colors = if (length(ann_col)) ann_col else NA,
-                     cluster_rows = !split, cluster_cols = !split,
+                     cluster_rows = !(split || grp), cluster_cols = !(split || grp),
                      gaps_row = gaps, gaps_col = gaps,
                      show_rownames = show_names, show_colnames = show_names,
                      fontsize_row = fontsize_names, fontsize_col = fontsize_names,
@@ -740,7 +792,7 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
       warning("Could not fade the within-assay blocks (unexpected pheatmap layout).")
     } else {
       # cells are stored column by column, in the order they are displayed
-      o <- if (split) seq_len(nrow(A)) else h$tree_row$order
+      o <- if (split || grp) seq_len(nrow(A)) else h$tree_row$order
       md <- features$modality[match(rownames(A)[o], features$feature)]
       within <- as.vector(outer(md, md, "=="))
       rgb0 <- grDevices::col2rgb(ch[[j]]$gp$fill[within])
@@ -780,6 +832,10 @@ plot_edge_heatmap <- function(ed, selected, features = NULL, C = NULL,
 #'   heatmap and their colours. See plot_edge_heatmap().
 #' @param heatmap_split group the heatmap by assay, with a gap between assays
 #'   and clustering within each assay (default TRUE). See plot_edge_heatmap().
+#' @param heatmap_merge_sets draw feature sets that share no feature on one
+#'   annotation track (default TRUE). See plot_edge_heatmap().
+#' @param heatmap_group_sets order features by feature set instead of by
+#'   hierarchical clustering (default FALSE). See plot_edge_heatmap().
 #' @param heatmap_names print feature names on the heatmap? NULL = yes for up to
 #'   200 features (the page grows with the number of features).
 #' @param heatmap_top_cross with several assays, a concise heatmap
@@ -806,6 +862,7 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
                                annotation_colors = NULL, heatmap_names = NULL,
                                heatmap_split = TRUE, heatmap_top_cross = 50,
                                heatmap_top_cross_pct = NULL,
+                               heatmap_merge_sets = TRUE, heatmap_group_sets = FALSE,
                                out_dir = NULL, seed = 1, verbose = TRUE) {
   edge_type <- match.arg(edge_type); rule <- match.arg(rule)
   prep <- basil_prepare(data, types, prep_args, covariates, inverse_normal, verbose)
@@ -853,7 +910,8 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
                             annotation = annotation, annotation_colors = annotation_colors,
                             show_names = heatmap_names, split_by_assay = heatmap_split,
                             connected_only = connected, keep_features = keep,
-                            fade_within = fade, title = title),
+                            fade_within = fade, merge_sets = heatmap_merge_sets,
+                            group_by_set = heatmap_group_sets, title = title),
           finally = grDevices::dev.off())
         grDevices::pdf(file.path(out_dir, file), width = h$size[["width"]],
                        height = h$size[["height"]])
