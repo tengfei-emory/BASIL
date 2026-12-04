@@ -1006,7 +1006,7 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
       }
       # concise heatmap: features behind the strongest cross-assay edges
       unlink(file.path(out_dir, c("edge_heatmap_top_cross.pdf", "edges_top_cross.csv",
-                                  "edge_forest_top_cross.pdf")))
+                                  "edge_forest_top_cross.pdf", "network_top_cross.pdf")))
       n_cross <- sum(sel$modality1 != sel$modality2)
       use_pct <- !is.null(heatmap_top_cross_pct)
       if (n_cross > 0 && (use_pct || (!is.null(heatmap_top_cross) && heatmap_top_cross > 0))) {
@@ -1018,6 +1018,14 @@ run_basil_pipeline <- function(data, types, sets = NULL, covariates = NULL,
                               if (use_pct) sprintf(" (top %g%% of %d)", heatmap_top_cross_pct, n_cross) else "",
                               length(tc$features)), tc$features, fade = 0.6)
         utils::write.csv(tc$edges, file.path(out_dir, "edges_top_cross.csv"), row.names = FALSE)
+        # the same edges as a network: every node labelled
+        w <- min(20, max(8, 6 + 0.07 * length(tc$features)))
+        ggplot2::ggsave(file.path(out_dir, "network_top_cross.pdf"),
+                        plot_basil_network(tc$edges, prep$features, max_edges = nrow(tc$edges),
+                                           label_top = length(tc$features), title = sprintf(
+                          "%d strongest cross-assay edges: %d features", nrow(tc$edges),
+                          length(tc$features))),
+                        width = w, height = 0.8 * w, limitsize = FALSE)
         # the same edges as a forest plot, laid out for reading
         fp <- plot_cross_forest(tc$edges, prep$features, delta = delta, title = sprintf(
           "%d strongest cross-assay edges (%g%% credible intervals)", nrow(tc$edges), 100 * level))
